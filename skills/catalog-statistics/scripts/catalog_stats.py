@@ -32,10 +32,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 
 import numpy as np
-import pandas as pd
+# Find the shared loader however this file is loaded (run, imported or loaded by path).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _catalog_io import (fix_negative_option, grid_warning, join_warnings, load_events,
+                         magtype_warning, parse_mags)
 
 LOG10E = math.log10(math.e)  # 0.4342944819...
 
@@ -69,7 +73,12 @@ def mc_maxc(mags, dm=0.1, correction=0.2):
 
 
 def b_value_aki_utsu(mags, mc, dm=0.1):
-    """Aki-Utsu MLE b-value (+ Shi-Bolt σ, a-value) on events with M >= Mc.
+    """Aki-Utsu MLE b-value (+ Shi-Bolt σ, a-value) on events with M >= Mc - dm/2.
+
+    The half-bin allowance is deliberate: for magnitudes binned to dm it keeps the whole
+    bin centred on Mc, matching the (Mc - dm/2) binning correction in the formula. If
+    magnitudes are not on the dm grid it admits events up to dm/2 below Mc and biases b
+    (analyze() then adds a `warning`).
 
     Returns a dict with b, b_uncertainty, a, n, mean_mag, mc, dm.
     """
@@ -102,17 +111,23 @@ def b_value_aki_utsu(mags, mc, dm=0.1):
     }
 
 
-def analyze(mags, dm=0.1, mc=None):
+def analyze(mags, dm=0.1, mc=None, magtypes=None):
+    """Mc (forced, or MAXC+0.2) and the Aki-Utsu b-value. `magtypes` (optional, one per
+    magnitude) is only used to warn when the catalog mixes magnitude types."""
     mags = np.asarray(mags, float)
     mags = mags[np.isfinite(mags)]
     if mags.size == 0:
         return {"error": "no finite magnitudes"}
-    if mc is None:
+    mc_supplied = mc is not None
+    if not mc_supplied:
         mc = mc_maxc(mags, dm)
     res = {"n_total": int(mags.size), "mag_min": round(float(mags.min()), 2),
            "mag_max": round(float(mags.max()), 2),
-           "mc": mc, "mc_method": "MAXC+0.2" if mc == mc_maxc(mags, dm) else "user-supplied"}
+           "mc": mc, "mc_method": "user-supplied" if mc_supplied else "MAXC+0.2"}
     res.update(b_value_aki_utsu(mags, mc, dm))
+    warning = join_warnings(grid_warning(mags, dm), magtype_warning(magtypes))
+    if warning:
+        res["warning"] = warning
     centers, inc, cum = frequency_magnitude_distribution(mags, dm)
     res["fmd"] = [{"mag": float(c), "incremental": int(i), "cumulative": int(cu)}
                   for c, i, cu in zip(centers, inc, cum)]
@@ -120,20 +135,14 @@ def analyze(mags, dm=0.1, mc=None):
 
 
 def _load_mags(args):
+    """Return (mags, magtypes_or_None) from --mags or --catalog (JSON list/object or CSV)."""
     if args.mags:
-        return [float(x) for x in args.mags.split(",") if x.strip()]
+        return parse_mags(args.mags), None
     if not args.catalog:
         raise SystemExit("provide --catalog or --mags")
-    if args.catalog.endswith(".json"):
-        obj = json.load(open(args.catalog))
-        events = obj.get("events", obj if isinstance(obj, list) else [])
-        return [e["mag"] for e in events if e.get("mag") is not None]
-    # CSV
-    df = pd.read_csv(args.catalog)
-    for col in ("mag", "magnitude", "Magnitude", "Mag", "ml", "Mw"):
-        if col in df.columns:
-            return df[col].dropna().tolist()
-    raise SystemExit(f"no magnitude column in {args.catalog} (have {list(df.columns)})")
+    events, _ = load_events(args.catalog)
+    types = [e["magtype"] for e in events]
+    return [e["mag"] for e in events], (types if any(t is not None for t in types) else None)
 
 
 def main(argv=None):
@@ -144,10 +153,10 @@ def main(argv=None):
     ap.add_argument("--dm", type=float, default=0.1, help="magnitude bin width (default 0.1)")
     ap.add_argument("--mc", type=float, default=None, help="force Mc (default: MAXC+0.2)")
     ap.add_argument("--no-fmd", action="store_true", help="omit the FMD table from output")
-    args = ap.parse_args(argv)
+    args = ap.parse_args(fix_negative_option(sys.argv[1:] if argv is None else argv))
 
-    mags = _load_mags(args)
-    res = analyze(mags, dm=args.dm, mc=args.mc)
+    mags, magtypes = _load_mags(args)
+    res = analyze(mags, dm=args.dm, mc=args.mc, magtypes=magtypes)
     if args.no_fmd:
         res.pop("fmd", None)
     print(json.dumps(res, indent=2))

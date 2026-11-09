@@ -25,10 +25,23 @@ with Δm the magnitude bin width (binning correction), δMc the difference thres
 
 House rules: MLE (not least-squares); reports σ and N; UTC only for any time input.
 
+Limits: the argument above needs the detection threshold to be the same for two
+neighbouring events or to change slowly. If it changes between ADJACENT events (for
+example alternating between two values) the differences are shifted and b-positive is
+biased low while its reported sigma stays small. See scripts/README.md for the
+simulation.
+
+Selection: positive differences with δ >= δMc - Δm/2 are kept (half-bin allowance for
+magnitudes binned to Δm, as for the ordinary b-value). Magnitudes that are not on the
+Δm grid (e.g. ComCat at 0.01 with the default Δm 0.1) bias the result; the output then
+carries a `warning`.
+
 Usage:
-    # magnitudes already in time order
+    # magnitudes IN TIME ORDER (oldest first); a negative first value is fine
     python b_positive.py --mags "1.2,0.8,1.5,..." --dm 0.1
-    # from a connector catalog result (sorted by 'time' before differencing)
+    # from a connector result (JSON list/object) or a CSV; needs a time column/field,
+    # events are sorted by time before differencing (ISO-8601 UTC text is parsed;
+    # numbers such as decimal years are ordered as numbers; equal times by event id)
     python b_positive.py --catalog cat.json --dm 0.1
 """
 
@@ -37,14 +50,20 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 
 import numpy as np
 
+# Find the shared loader however this file is loaded (run, imported or loaded by path).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _catalog_io import (fix_negative_option, grid_warning, join_warnings, load_events,
+                         magtype_warning, parse_mags, sort_by_time)
+
 LOG10E = math.log10(math.e)
 
 
-def b_positive(mags_time_ordered, dm=0.1, dmc=None):
+def b_positive(mags_time_ordered, dm=0.1, dmc=None, magtypes=None):
     """b-positive estimator (Van der Elst 2021).
 
     Parameters
@@ -52,6 +71,7 @@ def b_positive(mags_time_ordered, dm=0.1, dmc=None):
     mags_time_ordered : sequence of magnitudes in TIME order (not sorted by size!).
     dm   : magnitude bin width Δm (default 0.1).
     dmc  : threshold on positive differences δMc (default = dm, i.e. keep δ >= dm).
+    magtypes : optional magnitude types, only used to warn about a mixed catalog.
 
     Returns dict {b, b_uncertainty, n_pos, n_total, dmc, dm, mean_diff, method}.
     """
@@ -75,7 +95,7 @@ def b_positive(mags_time_ordered, dm=0.1, dmc=None):
     b = LOG10E / denom
     var = float(np.sum((pos - mean_d) ** 2) / (n * (n - 1)))
     sigma_b = 2.30 * b * b * math.sqrt(var)              # Shi & Bolt (1982)
-    return {
+    out = {
         "b": round(b, 4),
         "b_uncertainty": round(sigma_b, 4),
         "n_pos": n,
@@ -85,35 +105,46 @@ def b_positive(mags_time_ordered, dm=0.1, dmc=None):
         "mean_diff": round(mean_d, 4),
         "method": "b-positive (Van der Elst 2021), Aki-Utsu MLE on positive diffs; "
                   "Shi-Bolt sigma",
-        "note": "robust to time-varying Mc; feed magnitudes in TIME order",
+        "note": "robust to slowly time-varying Mc, not to Mc changing between adjacent "
+                "events; feed magnitudes in TIME order",
     }
+    warning = join_warnings(grid_warning(m, dm), magtype_warning(magtypes))
+    if warning:
+        out["warning"] = warning
+    return out
 
 
 def _load_time_ordered_mags(args):
+    """Return (mags_in_time_order, magtypes_or_None, notes)."""
     if args.mags:
-        # assumed already in time order
-        return [float(x) for x in args.mags.split(",") if x.strip()]
+        # taken exactly as given: the caller guarantees time order
+        return parse_mags(args.mags), None, []
     if not args.catalog:
         raise SystemExit("provide --catalog or --mags")
-    obj = json.load(open(args.catalog))
-    events = obj.get("events", obj if isinstance(obj, list) else [])
-    # sort by time (ISO-8601 UTC strings sort lexicographically) so diffs are temporal
-    ev = [e for e in events if e.get("mag") is not None and e.get("time")]
-    ev.sort(key=lambda e: e["time"])
-    return [e["mag"] for e in ev]
+    events, notes = load_events(args.catalog, need_time=True)
+    ev, tie_notes = sort_by_time(events)   # by time; equal times by event id
+    notes = notes + tie_notes
+    types = [e["magtype"] for e in ev]
+    return ([e["mag"] for e in ev], (types if any(t is not None for t in types) else None),
+            notes)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--catalog", help="JSON connector result (sorted by time here)")
-    ap.add_argument("--mags", help="comma-separated magnitudes IN TIME ORDER")
+    ap.add_argument("--catalog", help="JSON connector result or CSV with a time column "
+                    "(sorted by time here: ISO-8601 UTC, or numbers such as decimal years)")
+    ap.add_argument("--mags", help="comma-separated magnitudes, TIME ORDERED (oldest "
+                    "first); used exactly as given, never sorted")
     ap.add_argument("--dm", type=float, default=0.1, help="magnitude bin width Δm")
     ap.add_argument("--dmc", type=float, default=None,
                     help="positive-difference threshold δMc (default = dm)")
-    args = ap.parse_args(argv)
-    mags = _load_time_ordered_mags(args)
-    print(json.dumps(b_positive(mags, dm=args.dm, dmc=args.dmc), indent=2))
+    args = ap.parse_args(fix_negative_option(sys.argv[1:] if argv is None else argv))
+    mags, magtypes, notes = _load_time_ordered_mags(args)
+    res = b_positive(mags, dm=args.dm, dmc=args.dmc, magtypes=magtypes)
+    if notes:
+        res["warning"] = join_warnings(res.get("warning"), *notes)
+    print(json.dumps(res, indent=2))
     return 0
 
 

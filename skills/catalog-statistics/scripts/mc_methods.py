@@ -7,7 +7,7 @@ catalog_stats.py). This module gathers the three standard Mc estimators so a
 result can be cross-checked — a single Mc is fragile, and agreement between
 independent methods is the reviewer-agent's sanity check.
 
-Methods (all pure numpy):
+Methods (numpy; file loading uses pandas):
 
   1. MAXC  — maximum curvature (Wiemer & Wyss 2000). Mc = magnitude bin with the
              most events (peak of the incremental FMD). Fast but biased low; the
@@ -27,11 +27,19 @@ Methods (all pure numpy):
 
 Also provides `lilliefors_exponential` — a Lilliefors-style goodness-of-fit test of
 the exponential (Gutenberg-Richter) hypothesis for magnitudes above a candidate Mc.
-The KS distance is compared to the asymptotic Lilliefors critical values for the
-exponential with an estimated rate (Lilliefors 1969); treat p as approximate.
+Continuous values are compared with the asymptotic Lilliefors critical values
+(Lilliefors 1969); binned values (dm given) use a median over seeded within-bin spreads
+with simulated critical values. Treat the result as approximate.
 
 House rules: MLE not least-squares for every b-value used internally; single
 magnitude type only; magnitudes are assumed already binned to `dm`.
+
+Selection rule: events with M >= Mco - dm/2 are kept for a cutoff Mco. For magnitudes
+on the dm grid this is the same as M >= Mco; it is written with the half bin so a
+cutoff that sits at a bin centre keeps that whole bin (the Aki-Utsu binning correction
+uses the same Mco - dm/2). If magnitudes are NOT on the dm grid (ComCat reports 0.01
+steps, the default dm is 0.1) events up to dm/2 below the cutoff are included and the
+b-values are biased; the output then carries a `warning`.
 
 Usage:
     python mc_methods.py --catalog cat.json --dm 0.1
@@ -43,9 +51,16 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 
 import numpy as np
+
+# Find the shared loader however this file is loaded (run, imported or loaded by path).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _catalog_io import (coarser_grid_step, fix_negative_option, grid_warning,
+                         join_warnings, load_events, magtype_warning, off_grid_fraction,
+                         parse_mags)
 
 LOG10E = math.log10(math.e)  # 0.4342944819...
 
@@ -77,7 +92,9 @@ def fmd(mags, dm=0.1):
 
 
 def b_aki_utsu(mags, mc, dm=0.1):
-    """Aki-Utsu MLE b-value on M >= Mc, with Shi-Bolt sigma. Returns (b, sigma_b, N)."""
+    """Aki-Utsu MLE b-value on M >= Mc - dm/2, with Shi-Bolt sigma. Returns (b, sigma_b, N).
+
+    The half-bin allowance is deliberate for magnitudes binned to dm (see module doc)."""
     m = _clean(mags)
     m = m[m >= mc - dm / 2 + 1e-9]
     n = int(m.size)
@@ -200,76 +217,191 @@ def mc_gft(mags, dm=0.1, levels=(95.0, 90.0)):
 # --------------------------------------------------------------------------- #
 # Lilliefors exponentiality test (GR hypothesis check above Mc)
 # --------------------------------------------------------------------------- #
-def lilliefors_exponential(values):
+N_SPREADS = 21            # seeded within-bin spreads whose median D decides the verdict
+# Critical constants c in D_crit = c / sqrt(n) for the median-of-spreads statistic,
+# calibrated by simulation on binned GR data (tests/sim_catalog_statistics.py calibrate).
+SPREAD_C05 = 1.05
+SPREAD_C01 = 1.23
+
+
+def _ks_exponential(x):
+    """KS distance between the sample and the exponential fitted to it (rate 1/mean)."""
+    n = x.size
+    xs = np.sort(x)
+    cdf = -np.expm1(-xs / float(x.mean()))
+    return float(max(np.max(np.arange(1, n + 1) / n - cdf), np.max(cdf - np.arange(n) / n)))
+
+
+def _spread_in_bins(k, dm, lam, rng):
+    """One draw of the continuous values: bin edge k*dm plus an offset in [0, dm) from the
+    exponential of rate lam truncated to the bin (inverse CDF)."""
+    scale = -math.expm1(-lam * dm)                      # P(0 <= T < dm) for the rate lam
+    return k * dm - np.log1p(-rng.random(k.size) * scale) / lam
+
+
+def spread_median_D(k, dm, seed=0, spreads=N_SPREADS):
+    """Median KS distance over `spreads` seeded within-bin spreads of the bin indices k.
+
+    The continuous value is measured from the LOWER EDGE of the lowest bin (the Mc - dm/2
+    of the Aki-Utsu correction), so index k means the bin [k dm, (k+1) dm). Inside its bin
+    each value is drawn from the exponential truncated to the bin, with the rate fitted to
+    the binned data, lambda = ln(1 + dm/mean)/dm, where mean = dm * mean(k) is the mean of
+    the binned excess measured from the lowest bin (the maximum-likelihood rate of the
+    geometric distribution the bin counts follow). Returns (median D, lambda, all D).
+    """
+    k = np.asarray(k, float)
+    mean = dm * float(k.mean())
+    lam = math.log1p(dm / mean) / dm
+    rng = np.random.default_rng(seed)
+    ds = [_ks_exponential(_spread_in_bins(k, dm, lam, rng)) for _ in range(spreads)]
+    return float(np.median(ds)), lam, ds
+
+
+def lilliefors_exponential(values, dm=None, seed=0):
     """Lilliefors-style KS test of exponentiality with an estimated rate.
 
     `values` should be (M - Mc) for events above a candidate Mc; under GR these are
-    exponential with rate λ = b·ln(10). We estimate λ = 1/mean(values), form the KS
-    distance between the empirical CDF and the fitted exponential CDF, and compare to
-    the asymptotic Lilliefors critical values for the exponential (Lilliefors 1969).
+    exponential with rate lambda = b ln(10). Without dm the values are treated as
+    continuous: lambda = 1/mean(values), D is the KS distance to the fitted exponential,
+    compared with the asymptotic Lilliefors critical values 1.094/sqrt(n) (5%) and
+    1.308/sqrt(n) (1%) (Lilliefors 1969).
 
-    Returns dict {D, n, lambda, crit_05, crit_01, reject_05, note}. p is NOT computed
-    exactly — the critical values are asymptotic; treat as an approximate check.
+    dm: magnitude bin width. Binned values are discrete and the plain test rejects binned
+    Gutenberg-Richter data almost always, so with dm given each value is first spread
+    inside its bin by a truncated exponential (see spread_median_D), the KS distance is
+    computed, and this is repeated for 21 seeded spreads; D is the MEDIAN of those, so
+    one random spread does not decide the verdict. The median has a narrower null
+    distribution than a single D, so its critical values are not the Lilliefors ones:
+    they were set by simulation (c = SPREAD_C05, SPREAD_C01 over sqrt(n)); how close the
+    false-rejection rate gets to 5% is in scripts/README.md. The values must be multiples
+    of dm (that is, M and Mc on the dm grid); otherwise no test is run and a note says so.
+
+    Returns dict {D, n, lambda, crit_05, crit_01, reject_05, note}. p is NOT computed.
+    D None with a note instead of a result when there are too few values, when all values
+    are 0, or when the values are not on the dm grid.
     """
     x = _clean(values)
-    x = x[x >= 0]
+    x = x[x >= -1e-9]
+    x = np.maximum(x, 0.0)
     n = int(x.size)
     if n < 4:
         return {"D": None, "n": n, "note": "too few values"}
-    lam = 1.0 / float(x.mean())
-    xs = np.sort(x)
-    cdf = 1.0 - np.exp(-lam * xs)                 # fitted exponential CDF
-    ecdf_hi = (np.arange(1, n + 1)) / n
-    ecdf_lo = (np.arange(0, n)) / n
-    D = float(max(np.max(ecdf_hi - cdf), np.max(cdf - ecdf_lo)))
-    # asymptotic Lilliefors critical values for the exponential (large n):
-    #   D_crit(alpha) ≈ c(alpha) / sqrt(n)
-    crit_05 = 1.094 / math.sqrt(n)
-    crit_01 = 1.308 / math.sqrt(n)
+    if dm is not None:
+        tol = min(1e-6, dm / 1000)
+        off = off_grid_fraction(x, dm, tol)
+        if off > 0.05:
+            return {"D": None, "n": n,
+                    "note": f"no test run: {100 * off:.0f}% of the values (M - Mc) are not "
+                            f"multiples of dm={dm}, so the magnitudes or Mc are off the "
+                            f"dm grid (e.g. Mc=1.25 with magnitudes in steps of 0.1). "
+                            f"Use the catalog's real resolution as dm and an Mc on that "
+                            f"grid"}
+        step = coarser_grid_step(x, dm, tol)
+        if step is not None:
+            return {"D": None, "n": n,
+                    "note": f"no test run: the values lie on a grid of {step:g}, coarser "
+                            f"than dm={dm}; use dm={step:g}"}
+        k = np.round(x / dm)
+        if float(k.mean()) <= 0.0:
+            return {"D": None, "n": n, "note": "all values are in the lowest bin (zero "
+                    "mean): no rate to estimate; nothing above the cutoff to test"}
+        D, lam, ds = spread_median_D(k, dm, seed)
+        c05, c01 = SPREAD_C05, SPREAD_C01
+        note = (f"median of D over {N_SPREADS} seeded truncated-exponential spreads inside "
+                f"the dm={dm} bins (seed {seed}; D ranged {min(ds):.4f} to {max(ds):.4f}); "
+                f"critical values calibrated by simulation, not exact; see scripts/README.md "
+                f"for the measured false-rejection rates")
+    else:
+        if float(x.mean()) <= 0.0:
+            return {"D": None, "n": n, "note": "all values are 0 (zero mean): no rate to "
+                    "estimate; nothing above the cutoff to test"}
+        lam = 1.0 / float(x.mean())
+        D = _ks_exponential(x)
+        c05, c01 = 1.094, 1.308           # asymptotic Lilliefors constants (large n)
+        note = "asymptotic Lilliefors critical values; approximate"
     return {"D": round(D, 4), "n": n, "lambda": round(lam, 4),
-            "crit_05": round(crit_05, 4), "crit_01": round(crit_01, 4),
-            "reject_05": bool(D > crit_05),
-            "note": "asymptotic Lilliefors critical values; approximate"}
+            "crit_05": round(c05 / math.sqrt(n), 4), "crit_01": round(c01 / math.sqrt(n), 4),
+            "reject_05": bool(D > c05 / math.sqrt(n)), "note": note}
+
+
+def gr_exponential_test(mags, mc, dm=0.1, seed=0):
+    """Lilliefors test of the GR hypothesis for the events used at cutoff Mc.
+
+    Selects M >= Mc - dm/2 (same rule as the b-value) and tests (M - Mc) as described
+    in lilliefors_exponential. Magnitudes and Mc must be on the dm grid, or the result
+    is a note and no verdict."""
+    m = _clean(mags)
+    m = m[m >= mc - dm / 2 + 1e-9]
+    return lilliefors_exponential(m - mc, dm=dm, seed=seed)
 
 
 # --------------------------------------------------------------------------- #
 # convenience: all methods at once
 # --------------------------------------------------------------------------- #
-def estimate_mc_all(mags, dm=0.1):
-    """Run MAXC, MBS and GFT and report agreement (spread in bins)."""
+def estimate_mc_all(mags, dm=0.1, magtypes=None):
+    """Run MAXC, MBS and GFT and report agreement (spread in bins).
+
+    Only estimates on the same raw basis count: raw MAXC (no +0.2), MBS, and GFT when
+    it reached a confidence level. A GFT that fell back to MAXC+0.2 is not an
+    independent estimate and is left out of the comparison. `agree_within_bin` needs
+    at least two such estimates; `n_independent_estimates` says how many there were.
+    `warning` is present when there is something to flag.
+    """
     maxc = mc_maxc(mags, dm)
     mbs = mc_mbs(mags, dm)
     gft = mc_gft(mags, dm)
-    # compare RAW estimates (MAXC without the +0.2 offset) so the comparison is fair
-    vals = [maxc["mc_raw"], mbs["mc"], gft["mc"]]
-    vals = [v for v in vals if v is not None]
-    spread_bins = round((max(vals) - min(vals)) / dm, 2) if len(vals) >= 2 else None
-    return {
+    gft_fell_back = bool(gft.get("fallback"))
+    used = {}
+    if maxc["mc_raw"] is not None:
+        used["maxc_raw"] = maxc["mc_raw"]
+    if mbs["mc"] is not None:
+        used["mbs"] = mbs["mc"]
+    if gft["mc"] is not None and not gft_fell_back:
+        used["gft"] = gft["mc"]
+    n_ind = len(used)
+    spread_bins = (round((max(used.values()) - min(used.values())) / dm, 2)
+                   if n_ind >= 2 else None)
+    notes = []
+    if gft_fell_back:
+        notes.append("GFT reached neither 95% nor 90% and fell back to MAXC+0.2; it is "
+                     "left out of the agreement check")
+    if n_ind < 2:
+        notes.append(f"only {n_ind} independent Mc estimate(s): agreement cannot be "
+                     f"judged")
+    if spread_bins is not None and spread_bins > 5:
+        notes.append(f"the methods differ by {spread_bins} bins ({spread_bins * dm:.2f} "
+                     f"magnitude units): at least one Mc is unusable (MBS and GFT can "
+                     f"fail on strongly non-GR aftershock data); do not average them")
+    warning = join_warnings(*notes, grid_warning(_clean(mags), dm),
+                            magtype_warning(magtypes))
+    out = {
         "dm": dm,
         "maxc": maxc,
         "mbs": {k: v for k, v in mbs.items() if k != "sweep"},
         "gft": gft,
-        "raw_estimates": {"maxc_raw": maxc["mc_raw"], "mbs": mbs["mc"], "gft": gft["mc"]},
+        "raw_estimates": {"maxc_raw": maxc["mc_raw"], "mbs": mbs["mc"],
+                          "gft": gft["mc"]},
+        "independent_estimates": used,
+        "n_independent_estimates": n_ind,
+        "gft_fell_back": gft_fell_back,
         "spread_bins": spread_bins,
-        "agree_within_bin": (spread_bins is not None and spread_bins <= 1.0),
+        "agree_within_bin": bool(n_ind >= 2 and spread_bins is not None
+                                 and spread_bins <= 1.0),
     }
+    if warning:
+        out["warning"] = warning
+    return out
 
 
 def _load_mags(args):
+    """Return (mags, magtypes_or_None) from --mags or --catalog (JSON list/object or CSV)."""
     if args.mags:
-        return [float(x) for x in args.mags.split(",") if x.strip()]
+        return parse_mags(args.mags), None
     if not args.catalog:
         raise SystemExit("provide --catalog or --mags")
-    if args.catalog.endswith(".json"):
-        obj = json.load(open(args.catalog))
-        events = obj.get("events", obj if isinstance(obj, list) else [])
-        return [e["mag"] for e in events if e.get("mag") is not None]
-    import pandas as pd
-    df = pd.read_csv(args.catalog)
-    for col in ("mag", "magnitude", "Magnitude", "Mag", "ml", "Mw"):
-        if col in df.columns:
-            return df[col].dropna().tolist()
-    raise SystemExit(f"no magnitude column in {args.catalog}")
+    events, _ = load_events(args.catalog)
+    types = [e["magtype"] for e in events]
+    return [e["mag"] for e in events], (types if any(t is not None for t in types) else None)
 
 
 def main(argv=None):
@@ -278,9 +410,14 @@ def main(argv=None):
     ap.add_argument("--catalog", help="CSV (mag column) or JSON connector result")
     ap.add_argument("--mags", help="comma-separated magnitudes (quick check)")
     ap.add_argument("--dm", type=float, default=0.1, help="magnitude bin width (default 0.1)")
-    args = ap.parse_args(argv)
-    mags = _load_mags(args)
-    print(json.dumps(estimate_mc_all(mags, dm=args.dm), indent=2))
+    ap.add_argument("--lilliefors-mc", type=float, default=None,
+                    help="also run the GR (exponential) test above this Mc")
+    args = ap.parse_args(fix_negative_option(sys.argv[1:] if argv is None else argv))
+    mags, magtypes = _load_mags(args)
+    res = estimate_mc_all(mags, dm=args.dm, magtypes=magtypes)
+    if args.lilliefors_mc is not None:
+        res["lilliefors"] = gr_exponential_test(mags, args.lilliefors_mc, dm=args.dm)
+    print(json.dumps(res, indent=2))
     return 0
 
 

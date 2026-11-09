@@ -20,12 +20,21 @@ Computes the headline frequency-magnitude metrics for a catalog. Reads a CSV (a
 ## Method (and why)
 
 - **Mc — maximum curvature (MAXC) + 0.2.** Peak of the incremental FMD, plus the
-  empirical Woessner–Wiemer correction.
+  empirical Woessner–Wiemer correction. `mc_methods.py` adds two more estimators
+  (b-value stability, goodness-of-fit) so Mc can be cross-checked.
 - **b-value — Aki-Utsu MLE**, `b = log10(e) / (mean(M|M≥Mc) − (Mc − dM/2))`. We do
-  **not** fit a least-squares slope to the cumulative FMD — that is biased and the
-  is a common review error.
+  **not** fit a least-squares slope to the cumulative FMD: it is biased, and fitting
+  it is a common review error.
 - **Uncertainty — Shi & Bolt (1982)**, `σ_b = 2.30·b²·√(Σ(M−M̄)²/(N(N−1)))`.
 - **a-value** from `log10 N(≥Mc) + b·Mc`.
+- **Selection rule: M ≥ Mc − dM/2** (and, for b-positive, difference ≥ δMc − dM/2).
+  This is deliberate. Magnitudes are assumed rounded to `dM`, so the bin centred on Mc
+  holds events from Mc − dM/2 up, and the formula's `Mc − dM/2` correction matches
+  that. If the magnitudes are **not** on the `dM` grid (ComCat gives 0.01 steps, the
+  default `dM` is 0.1) events up to dM/2 below Mc are included and b is biased; the
+  output then carries a `warning`. Set `--dm` to the catalog's real resolution, or
+  round the magnitudes first. A `warning` also appears when the catalog mixes
+  magnitude types.
 
 ## Usage
 
@@ -33,32 +42,62 @@ Computes the headline frequency-magnitude metrics for a catalog. Reads a CSV (a
 python scripts/catalog_stats.py --catalog catalog.json --dm 0.1
 python scripts/catalog_stats.py --catalog catalog.csv --mc 1.8   # force Mc
 python scripts/catalog_stats.py --mags "1.2,1.3,1.5,2.0,2.1"     # quick check
+python scripts/mc_methods.py --catalog catalog.json --dm 0.1      # MAXC / MBS / GFT
+python scripts/b_positive.py --catalog catalog.csv --dm 0.1       # needs a time column
 ```
 
-Output JSON: `{n_total, mag_min, mag_max, mc, mc_method, b, b_uncertainty, a, n,
-mean_mag, dm, method, n_warning, fmd:[…]}`.
+`--catalog` takes a connector result (`{"events":[…]}`), a bare JSON list of events,
+or a CSV. A magnitude list may start with a negative value (`--mags "-1.0,0.5,…"`).
+`b_positive.py` needs times (JSON `time` field or CSV time column) and sorts by parsed
+UTC time; with `--mags` the list must already be time ordered.
+
+Output JSON of `catalog_stats.py`: `{n_total, mag_min, mag_max, mc, mc_method, b,
+b_uncertainty, a, n, mean_mag, dm, method, n_warning, warning (only when set), fmd:[…]}`.
+`mc_method` is `user-supplied` whenever `--mc` is given, and `MAXC+0.2` otherwise.
 
 ## Verified
 
-Tested:
-- Recovers a **known synthetic b** (true b=1.0 → 0.996; true b=0.8 → 0.798) from a
-  binned Gutenberg-Richter sample — the estimator is correct.
-- Runs on a **real ComCat catalog** (2019 Ridgecrest, 17,513 events within 60 km, 4-14 Jul 2019, via the `comcat` connector):
-  Mc 1.6, b 0.66 ± 0.006, N = 8,690 ≥ Mc (2026-10-21 run).
+Tests: `python -m pytest tests/test_catalog_statistics.py` (offline). Simulations
+behind the numbers below: `python tests/sim_catalog_statistics.py` (seeded).
+
+- Synthetic binned Gutenberg-Richter, N = 20,000, Mc 1.0, dM 0.1, seed 1: true b = 1.0
+  gives Aki-Utsu 0.998 ± 0.007; true b = 0.8 gives 0.7997 ± 0.0056.
+- **Real ComCat catalog, one explicit query**, run 2026-11-03 (UTC) with the `comcat`
+  connector: `starttime=2019-07-04T00:00:00 endtime=2019-07-14T00:00:00
+  latitude=35.77 longitude=-117.599 maxradius_km=60`, no magnitude limit → 17,550
+  events (17,181 `ml`, 234 `mlr`, 117 `mw`, 17 `mh`, 1 without a type). ComCat is
+  revised over time, so a later run can differ.
+  - All events, default `--dm 0.1`: Mc 1.6 (MAXC+0.2), b = 0.6615 ± 0.0063, N = 8,710.
+    The tool warns here: 90% of the magnitudes are not multiples of 0.1, and the
+    types are mixed.
+  - `ml` events only, `--dm 0.01`: Mc 1.49, b = 0.7282 ± 0.0062, N = 9,182.
+  - b-positive, same query: 0.8964 ± 0.0091 (all types, `--dm 0.01`), 0.9376 ± 0.0091
+    (`ml` only), 1.0051 ± 0.0108 (`ml` ≥ 1.0 only, N = 14,765), 1.1108 ± 0.0152
+    (`ml` ≥ 1.5 only, N = 9,067), all with `--dm 0.01`. **b-positive changes with the
+    magnitude cutoff and the magnitude type**: quote it together with that selection.
+  - Different selections give different b (ordinary 0.66 to 0.73, b-positive 0.90 to
+    1.11 above). None of them is "the" Ridgecrest b.
 
 ## Reviewer gotchas this skill respects
 
 - **MLE, not least-squares** for b.
-- **Fit only M ≥ Mc**; `dM` binning consistent between Mc and b.
+- **Fit only M ≥ Mc − dM/2**; `dM` binning consistent between Mc and b (see above).
 - **Report σ_b** (Shi-Bolt) and **N**; warns when `N < 50` (unstable b).
 - **Mc is fragile:** short-term aftershock incompleteness (STAI) right after a
   mainshock raises the true Mc and biases b low — MAXC will underestimate Mc there.
-  The Ridgecrest smoke-test result (b≈0.62) illustrates exactly this; always sanity-
-  check Mc stability before trusting an aftershock b-value.
+  Always check Mc stability before trusting an aftershock b-value.
+- **MBS and GFT can give unusable Mc on strongly non-GR aftershock data.** On the
+  Ridgecrest query above (all types, `--dm 0.1`) raw MAXC gives 1.4, MBS 3.4 and GFT
+  3.6, 22 bins apart; with `ml` only at `--dm 0.01` they give 1.29, 3.35 and 1.56.
+  `mc_methods.py` warns when the spread exceeds 5 bins. Do not average them.
+- **b-positive is not robust to every change of detection threshold.** It copes with
+  a threshold that drifts slowly. If the threshold changes between *adjacent* events
+  it is biased low with a small reported σ (simulation in `scripts/README.md`).
 - **Single magnitude type only** — do not mix ML/Md/Mw in one FMD.
 
-## Later (not yet implemented)
+## Also in `scripts/`
 
-`b-positive` (Van der Elst 2021), Lilliefors/MBS Mc, spatial/temporal b-value maps,
-Omori-Utsu and ETAS. These would fold in `seismostats`
-once available in the environment.
+- `mc_methods.py`: MAXC, MBS (b-value stability), GFT (goodness-of-fit) and a
+  Lilliefors test of the exponential (GR) hypothesis; `estimate_mc_all` compares them.
+- `b_positive.py`: b-positive (Van der Elst 2021).
+- Not implemented: spatial/temporal b-value maps, Omori-Utsu, ETAS.
