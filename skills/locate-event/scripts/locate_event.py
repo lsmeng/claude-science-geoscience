@@ -100,7 +100,7 @@ def grid_locate(picks, tt, center, half_deg=0.6, n=61, depths=None, w=None):
 
 def refine(picks, tt, start, w=None):
     """Local refinement on a fine grid around the coarse solution."""
-    lat, lon, z, _ = start
+    lat, lon, z = start[:3]
     out = start
     for half, n, dz in ((0.05, 41, 0.5), (0.01, 41, 0.2)):
         depths = np.arange(max(0.2, z - 4), z + 4.01, dz)
