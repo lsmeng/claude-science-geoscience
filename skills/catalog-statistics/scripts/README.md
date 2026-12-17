@@ -199,6 +199,21 @@ threshold):
 
 ## Example: 2019 Ridgecrest (real data, one explicit query)
 
+Rerun on 2026-12-15 (same query, through the `comcat` connector) → 17,589 events:
+`ml` 17,220, `mlr` 234, `mw` 117, `mh` 17, one without a magnitude (17,588 used).
+
+| selection | `--dm` | Mc | ordinary b | b-positive |
+|---|---|---|---|---|
+| all types | 0.1 | 1.6 (MAXC+0.2) | 0.6625 ± 0.0063 (N = 8,728) | 0.9053 ± 0.0096 |
+| all types | 0.01 | 1.57 | 0.6691 ± 0.0064 (N = 8,614) | 0.8966 ± 0.0091 |
+| all types | 0.01 | 1.7 (forced) | 0.6943 ± 0.0074 (N = 7,288) | – |
+| `ml` only | 0.01 | 1.57 | 0.7503 ± 0.0067 (N = 8,263) | 0.9378 ± 0.0091 |
+| `ml` ≥ 1.0 | 0.01 | – | – | 1.0057 ± 0.0108 (N = 14,801) |
+| `ml` ≥ 1.5 | 0.01 | – | – | 1.1118 ± 0.0152 (N = 9,087) |
+
+The earlier run below (2026-11-03) is kept for comparison; the numbers in the rest of
+this section, and the MBS/GFT/Lilliefors values above, are from that run.
+
 Run on 2026-11-03 (UTC) through the `comcat` connector. ComCat is revised over time, so
 a later run can give different counts and values.
 

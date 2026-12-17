@@ -62,20 +62,23 @@ behind the numbers below: `python tests/sim_catalog_statistics.py` (seeded).
 
 - Synthetic binned Gutenberg-Richter, N = 20,000, Mc 1.0, dM 0.1, seed 1: true b = 1.0
   gives Aki-Utsu 0.998 ± 0.007; true b = 0.8 gives 0.7997 ± 0.0056.
-- **Real ComCat catalog, one explicit query**, run 2026-11-03 (UTC) with the `comcat`
+- **Real ComCat catalog, one explicit query**, run 2026-12-15 with the `comcat`
   connector: `starttime=2019-07-04T00:00:00 endtime=2019-07-14T00:00:00
-  latitude=35.77 longitude=-117.599 maxradius_km=60`, no magnitude limit → 17,550
-  events (17,181 `ml`, 234 `mlr`, 117 `mw`, 17 `mh`, 1 without a type). ComCat is
-  revised over time, so a later run can differ.
-  - All events, default `--dm 0.1`: Mc 1.6 (MAXC+0.2), b = 0.6615 ± 0.0063, N = 8,710.
+  latitude=35.77 longitude=-117.599 maxradius_km=60`, no magnitude limit → 17,589
+  events (17,220 `ml`, 234 `mlr`, 117 `mw`, 17 `mh`, 1 without a magnitude, so 17,588
+  used). ComCat is revised over time, so a later run can differ; the 2026-11-03 run
+  of the same query returned 17,550 events and b = 0.6615 at `--dm 0.1`.
+  - All events, default `--dm 0.1`: Mc 1.6 (MAXC+0.2), b = 0.6625 ± 0.0063, N = 8,728.
     The tool warns here: 90% of the magnitudes are not multiples of 0.1, and the
     types are mixed.
-  - `ml` events only, `--dm 0.01`: Mc 1.49, b = 0.7282 ± 0.0062, N = 9,182.
-  - b-positive, same query: 0.8964 ± 0.0091 (all types, `--dm 0.01`), 0.9376 ± 0.0091
-    (`ml` only), 1.0051 ± 0.0108 (`ml` ≥ 1.0 only, N = 14,765), 1.1108 ± 0.0152
-    (`ml` ≥ 1.5 only, N = 9,067), all with `--dm 0.01`. **b-positive changes with the
-    magnitude cutoff and the magnitude type**: quote it together with that selection.
-  - Different selections give different b (ordinary 0.66 to 0.73, b-positive 0.90 to
+  - All events, `--dm 0.01`: Mc 1.57, b = 0.6691 ± 0.0064, N = 8,614. With
+    `--mc 1.7`: b = 0.6943 ± 0.0074, N = 7,288.
+  - `ml` events only, `--dm 0.01`: Mc 1.57, b = 0.7503 ± 0.0067, N = 8,263.
+  - b-positive, same query, `--dm 0.01`: 0.8966 ± 0.0091 (all types), 0.9378 ± 0.0091
+    (`ml` only), 1.0057 ± 0.0108 (`ml` ≥ 1.0 only, N = 14,801), 1.1118 ± 0.0152
+    (`ml` ≥ 1.5 only, N = 9,087). **b-positive changes with the magnitude cutoff and
+    the magnitude type**: quote it together with that selection.
+  - Different selections give different b (ordinary 0.66 to 0.75, b-positive 0.90 to
     1.11 above). None of them is "the" Ridgecrest b.
 
 ## Reviewer gotchas this skill respects
