@@ -571,3 +571,20 @@ def test_r2_coarser_grid_names_the_data_grid():
     m02 = np.round((rng.exponential(1 / np.log(10), 5000) + 1.5) / 0.2) * 0.2
     assert cio.coarser_grid_step(m02, 0.05) == pytest.approx(0.2)
     assert "0.1" in (cio.grid_warning(m01, 0.01) or "")
+
+
+# ---- 2026-12-17: bin edges must not depend on the NumPy version ----------------------
+def test_edge_magnitudes_go_to_the_upper_bin_in_both_fmd_functions():
+    # 0.01-step magnitudes that sit exactly on 0.1 bin edges (x.x5). With np.histogram on
+    # float edges these landed in different bins under NumPy 1.x and 2.x.
+    mags = [1.15, 1.15, 1.25, 1.35, 1.45, 1.45, 1.45, 1.05]
+    for c, inc in [cs.frequency_magnitude_distribution(mags, 0.1)[:2],
+                   mm.fmd(mags, 0.1)[:2]]:
+        got = {round(float(x), 1): int(n) for x, n in zip(c, inc) if n}
+        assert got == {1.1: 1, 1.2: 2, 1.3: 1, 1.4: 1, 1.5: 3}
+
+
+def test_maxc_matches_selection_rule_on_edges():
+    # Peak bin 1.5 holds the three 1.45 events; MAXC + 0.2 = 1.7.
+    mags = [1.15, 1.25, 1.35, 1.45, 1.45, 1.45, 1.6, 1.8]
+    assert cs.mc_maxc(mags, 0.1) == 1.7

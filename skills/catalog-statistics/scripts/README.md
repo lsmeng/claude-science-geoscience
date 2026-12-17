@@ -139,9 +139,10 @@ Power at the 5% level (dm = 0.1, 1,500 trials; `... power`):
 - **MBS runs high on very large catalogs**: with many events δb shrinks, so the
   stability criterion is only satisfied at a high cutoff.
 - **MBS and GFT can give unusable Mc on strongly non-GR aftershock data.** On the
-  2019 Ridgecrest query below, with all magnitude types at `--dm 0.1`, raw MAXC is 1.4,
-  MBS 3.4 and GFT 3.6 (22 bins apart); with `ml` only at `--dm 0.01` they are 1.29,
-  3.35 and 1.56. On clean synthetic GR data (N = 3,000, true Mc 1.0) all three give 1.0.
+  2019 Ridgecrest query below (2026-12-15 catalog, scripts after the 2026-12-17 bin-edge
+  fix), with all magnitude types at `--dm 0.1`, raw MAXC is 1.4, MBS 3.4 and GFT 3.4
+  (20 bins apart); with `ml` only at `--dm 0.01` they are 1.37, 3.35 and 1.50. (Before
+  the fix, on the 2026-11-03 catalog: GFT 3.6; `ml`: 1.29, 3.35 and 1.56.) On clean synthetic GR data (N = 3,000, true Mc 1.0) all three give 1.0.
   The Lilliefors test rejects GR above Mc on that catalog as well (e.g. D = 0.0565 against
   a 5% critical value of 0.0110 for `ml` at `--dm 0.01`, N = 9,182, above Mc 1.49), which is the
   expected sign of a catalog that is not one clean GR line.

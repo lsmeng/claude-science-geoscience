@@ -50,12 +50,15 @@ def frequency_magnitude_distribution(mags, dm=0.1):
     mags = mags[np.isfinite(mags)]
     if mags.size == 0:
         return np.array([]), np.array([]), np.array([])
-    # bin edges aligned to dm
-    lo = math.floor(mags.min() / dm) * dm
-    hi = math.ceil(mags.max() / dm) * dm + dm
-    edges = np.arange(lo - dm / 2, hi + dm, dm)
-    centers = np.round(edges[:-1] + dm / 2, 4)
-    incremental, _ = np.histogram(mags, bins=edges)
+    # Bin index by rounding M/dM (half up). Computed from the rounded ratio, not from
+    # np.histogram on float edges: with ComCat's 0.01 steps about 10% of magnitudes sit
+    # exactly on a 0.1 bin edge, and which side np.histogram puts them on changed between
+    # NumPy 1.x and 2.x (Ridgecrest: MAXC 1.1 vs 1.4). Half up matches the M >= Mc - dM/2
+    # selection used for the b-value.
+    k = np.floor(np.round(mags / dm, 6) + 0.5).astype(np.int64)
+    k0 = int(k.min())
+    incremental = np.bincount(k - k0)
+    centers = np.round(np.arange(k0, k0 + incremental.size) * dm, 4)
     cumulative = np.cumsum(incremental[::-1])[::-1]  # N(>=M)
     return centers, incremental, cumulative
 

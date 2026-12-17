@@ -82,11 +82,15 @@ def fmd(mags, dm=0.1):
     m = _clean(mags)
     if m.size == 0:
         return np.array([]), np.array([]), np.array([])
-    lo = math.floor(m.min() / dm) * dm
-    hi = math.ceil(m.max() / dm) * dm + dm
-    edges = np.arange(lo - dm / 2, hi + dm, dm)
-    centers = np.round(edges[:-1] + dm / 2, 4)
-    inc, _ = np.histogram(m, bins=edges)
+    # Bin index by rounding M/dM (half up). Computed from the rounded ratio, not from
+    # np.histogram on float edges: with ComCat's 0.01 steps about 10% of magnitudes sit
+    # exactly on a 0.1 bin edge, and which side np.histogram puts them on changed between
+    # NumPy 1.x and 2.x (Ridgecrest: MAXC 1.1 vs 1.4). Half up matches the M >= Mc - dM/2
+    # selection used for the b-value.
+    k = np.floor(np.round(m / dm, 6) + 0.5).astype(np.int64)
+    k0 = int(k.min())
+    inc = np.bincount(k - k0)
+    centers = np.round(np.arange(k0, k0 + inc.size) * dm, 4)
     cum = np.cumsum(inc[::-1])[::-1]
     return centers, inc, cum
 

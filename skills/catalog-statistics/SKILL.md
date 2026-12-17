@@ -91,8 +91,14 @@ behind the numbers below: `python tests/sim_catalog_statistics.py` (seeded).
   Always check Mc stability before trusting an aftershock b-value.
 - **MBS and GFT can give unusable Mc on strongly non-GR aftershock data.** On the
   Ridgecrest query above (all types, `--dm 0.1`) raw MAXC gives 1.4, MBS 3.4 and GFT
-  3.6, 22 bins apart; with `ml` only at `--dm 0.01` they give 1.29, 3.35 and 1.56.
+  3.4, 20 bins apart; with `ml` only at `--dm 0.01` they give 1.37, 3.35 and 1.50
+  (2026-12-17, after the bin-edge fix below).
   `mc_methods.py` warns when the spread exceeds 5 bins. Do not average them.
+- **Bins are assigned by rounding M/dM half up**, not by `np.histogram` on float edges.
+  With 0.01-step magnitudes about 10% sit exactly on a 0.1 edge, and before 2026-12-17
+  their bin depended on the NumPy version (Ridgecrest, `--dm 0.1`: Mc 1.6 and b 0.6625
+  with NumPy 2, Mc 1.3 and b 0.5985 with NumPy 1.x). Half up matches the M ≥ Mc − dM/2
+  selection. If you see Mc 1.3 / b 0.60 on that query, the scripts are older than this fix.
 - **b-positive is not robust to every change of detection threshold.** It copes with
   a threshold that drifts slowly. If the threshold changes between *adjacent* events
   it is biased low with a small reported σ (simulation in `scripts/README.md`).
